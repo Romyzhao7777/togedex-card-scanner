@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Togedex — Scan</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    :root {
+      --red: #E63946;
+      --text: #111827;
+      --subtext: #6B7280;
+      --bg: #FFFFFF;
+      --surface: #F8F9FA;
+      --border: #E5E7EB;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Status bar safe area ── */
+    .status-bar {
+      height: env(safe-area-inset-top, 44px);
+      background: var(--bg);
+    }
+
+    /* ── Header ── */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px 10px;
+      background: var(--bg);
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .header-icon {
+      width: 36px; height: 36px;
+      background: #EDE9FE;
+      border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px;
+    }
+    .header-title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+    .btn-scan-new {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--red);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 9px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity .15s;
+    }
+    .btn-scan-new:active { opacity: .75; }
+    .btn-scan-new svg { flex-shrink: 0; }
+
+    /* ── Scroll body ── */
+    .body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 20px 20px;
+    }
+
+    /* ── Upload zone (initial state) ── */
+    #upload-zone {
+      margin-top: 16px;
+      border: 2px dashed var(--border);
+      border-radius: 18px;
+      padding: 40px 24px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    #upload-zone:hover { border-color: var(--red); background: #fff5f5; }
+    #upload-zone input { display: none; }
+    .upload-icon { font-size: 40px; margin-bottom: 12px; }
+    .upload-title { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+    .upload-sub { font-size: 13px; color: var(--subtext); }
+
+    /* ── Preview ── */
+    #preview-wrap { display: none; margin-top: 16px; position: relative; }
+    #preview {
+      width: 100%; max-height: 300px;
+      object-fit: contain;
+      border-radius: 16px;
+      background: var(--surface);
+      display: block;
+    }
+    #btn-rescan {
+      position: absolute;
+      bottom: 12px; right: 12px;
+      background: rgba(0,0,0,.55);
+      color: #fff;
+      border: none; border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 13px; font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+    }
+
+    /* ── Loader ── */
+    #loader {
+      display: none;
+      text-align: center;
+      padding: 36px 0;
+    }
+    .spinner {
+      width: 34px; height: 34px;
+      border: 3px solid var(--border);
+      border-top-color: var(--red);
+      border-radius: 50%;
+      animation: spin .65s linear infinite;
+      margin: 0 auto 10px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #loader p { font-size: 14px; color: var(--subtext); }
+
+    /* ── Error ── */
+    #error-box {
+      display: none;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      border-radius: 14px;
+      padding: 16px;
+      margin-top: 16px;
+    }
+    #error-box strong { color: #DC2626; font-size: 14px; display: block; margin-bottom: 4px; }
+    #error-box p { font-size: 12px; color: #7F1D1D; line-height: 1.6; white-space: pre-line; }
+
+    /* ── Result ── */
+    #result { display: none; margin-top: 16px; }
+
+    .result-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .card-name {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      flex: 1;
+    }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #fff;
+      white-space: nowrap;
+      margin-top: 4px;
+    }
+    .badge-high   { background: #22C55E; }
+    .badge-medium { background: #F59E0B; }
+    .badge-low    { background: #EF4444; }
+    .badge-none   { background: #9CA3AF; }
+
+    .result-meta { font-size: 12px; color: var(--subtext); margin-top: 2px; margin-bottom: 14px; }
+
+    .warning-banner {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 12px;
+      color: #92400E;
+      line-height: 1.5;
+      margin-bottom: 14px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext);
+      text-transform: uppercase;
+      letter-spacing: .6px;
+      margin-bottom: 10px;
+    }
+
+    /* ── Match rows (same style as inventory items) ── */
+    .match-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: var(--bg);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .match-row:active { background: var(--surface); }
+    .match-row.selected {
+      border-color: var(--red);
+      background: #FFF5F5;
+    }
+    .match-thumb {
+      width: 50px; height: 70px;
+      object-fit: contain;
+      border-radius: 6px;
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .match-info { flex: 1; min-width: 0; }
+    .match-name {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .match-set  { font-size: 12px; color: var(--subtext); margin-bottom: 1px; }
+    .match-num  { font-size: 12px; color: var(--subtext); }
+
+    .match-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .check-circle {
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      background: var(--red);
+      color: #fff;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 13px; font-weight: 700;
+    }
+    .chevron { color: #C4C4C4; font-size: 18px; line-height: 1; }
+
+    /* ── No match ── */
+    .no-match {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      text-align: center;
+      color: var(--subtext);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+
+    /* ── Add button ── */
+    .btn-add {
+      width: 100%;
+      margin-top: 12px;
+      background: var(--red);
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      padding: 16px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity .15s;
+    }
+    .btn-add:active { opacity: .8; }
+    .btn-add:disabled { opacity: .35; cursor: default; }
+
+    /* ── Bottom tab bar ── */
+    .tab-bar {
+      display: flex;
+      background: var(--bg);
+      border-top: 1px solid var(--border);
+      padding-bottom: env(safe-area-inset-bottom, 16px);
+    }
+    .tab {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 0 4px;
+      gap: 4px;
+      color: #9CA3AF;
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      background: none;
+    }
+    .tab.active { color: var(--red); }
+    .tab svg { width: 24px; height: 24px; }
+
+    /* ── Toast ── */
+    #toast {
+      position: fixed;
+      bottom: 90px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #111827;
+      color: #fff;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      opacity: 0;
+      transition: opacity .25s;
+      pointer-events: none;
+      white-space: nowrap;
+      max-width: 90vw;
+      text-align: center;
+      z-index: 100;
+    }
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+
+<div class="status-bar"></div>
+
+<!-- Header -->
+<div class="header">
+  <div class="header-left">
+    <div class="header-icon">🃏</div>
+    <span class="header-title">Scan Card</span>
+  </div>
+  <label class="btn-scan-new">
+    <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+    </svg>
+    New Scan
+    <input type="file" accept="image/*" capture="environment" id="file-input" style="display:none" />
+  </label>
+</div>
+
+<!-- Body -->
+<div class="body">
+
+  <!-- Upload zone -->
+  <label id="upload-zone">
+    <input type="file" accept="image/*" id="gallery-input" />
+    <div class="upload-icon">📷</div>
+    <div class="upload-title">Take or choose a photo</div>
+    <div class="upload-sub">Point your camera at a single Pokemon card</div>
+  </label>
+
+  <!-- Preview -->
+  <div id="preview-wrap">
+    <img id="preview" alt="Card preview" />
+    <label id="btn-rescan">
+      ↺ &nbsp;Rescan
+      <input type="file" accept="image/*" capture="environment" id="rescan-input" style="display:none" />
+    </label>
+  </div>
+
+  <!-- Loader -->
+  <div id="loader">
+    <div class="spinner"></div>
+    <p>Reading card…</p>
+  </div>
+
+  <!-- Error -->
+  <div id="error-box">
+    <strong>⚠ Scan failed</strong>
+    <p id="error-msg"></p>
+  </div>
+
+  <!-- Result -->
+  <div id="result">
+    <div class="result-header">
+      <span class="card-name" id="r-name"></span>
+      <span class="badge" id="r-badge"></span>
+    </div>
+    <p class="result-meta" id="r-meta"></p>
+    <div class="warning-banner" id="r-warning" style="display:none"></div>
+    <p class="section-label" id="r-section-label"></p>
+    <div id="r-matches"></div>
+    <div class="no-match" id="r-no-match" style="display:none"></div>
+    <button class="btn-add" id="btn-add" disabled>Add to Portfolio</button>
+  </div>
+
+</div>
+
+<!-- Tab bar -->
+<div class="tab-bar">
+  <button class="tab">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M3 9.75L12 3l9 6.75V21a.75.75 0 01-.75.75H15v-6h-6v6H3.75A.75.75 0 013 21V9.75z"/>
+    </svg>
+    Home
+  </button>
+  <button class="tab">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z"/>
+    </svg>
+    Search
+  </button>
+  <button class="tab">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.77 9.77 0 01-4-.84L3 20l1.12-3.5C3.4 15.14 3 13.62 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
+    </svg>
+    Messages
+  </button>
+  <button class="tab">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2 9m12-9l2 9m-5-9v9m-4-9v9"/>
+    </svg>
+    Cart
+  </button>
+  <button class="tab active">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M3 7h4M3 12h4M3 17h4M17 7h4M17 12h4M17 17h4M9 3v18M15 3v18"/>
+    </svg>
+    Scan
+  </button>
+  <button class="tab">
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.5 20.25a8.25 8.25 0 0116.5 0"/>
+    </svg>
+    Profile
+  </button>
+</div>
+
+<div id="toast"></div>
+
+<script>
+  const API = "http://10.0.0.107:8000";
+
+  let selectedMatch = null;
+
+  // ── File inputs ────────────────────────────────────────────────────────
+  document.getElementById("file-input").addEventListener("change",   e => handleFile(e.target.files[0]));
+  document.getElementById("gallery-input").addEventListener("change", e => handleFile(e.target.files[0]));
+  document.getElementById("rescan-input").addEventListener("change",  e => handleFile(e.target.files[0]));
+
+  async function handleFile(file) {
+    if (!file) return;
+    reset();
+
+    hide("upload-zone");
+    const wrap = document.getElementById("preview-wrap");
+    const preview = document.getElementById("preview");
+    preview.src = URL.createObjectURL(file);
+    wrap.style.display = "block";
+
+    await scan(file);
+  }
+
+  // ── Scan ───────────────────────────────────────────────────────────────
+  async function scan(file) {
+    show("loader");
+    try {
+      const form = new FormData();
+      form.append("image", file, "card.jpg");
+
+      const resp = await fetch(`${API}/scan`, { method: "POST", body: form });
+      if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
+      const data = await resp.json();
+      renderResult(data);
+    } catch (e) {
+      showError(
+        e.message?.includes("fetch") || e.message?.includes("Failed") || e.message?.includes("NetworkError")
+          ? "Cannot reach scanner API.\n\nMake sure the server is running:\n  cd ~/Desktop/bulk-scan-poc\n  source venv311/bin/activate\n  python scan_server.py"
+          : e.message
+      );
+    } finally {
+      hide("loader");
+    }
+  }
+
+  // ── Render result ──────────────────────────────────────────────────────
+  function renderResult(d) {
+    // Support new API format { matches, top_similarity, needs_confirmation }
+    const matches = d.matches || d.catalog_matches || [];
+    const topSim  = d.top_similarity ?? (matches[0]?.similarity ?? 0);
+
+    document.getElementById("r-name").textContent = matches[0]?.name ?? "No match found";
+
+    const badge   = document.getElementById("r-badge");
+    const simPct  = Math.round(topSim * 100);
+    const confLabel = topSim >= 0.85 ? "HIGH" : topSim >= 0.70 ? "MED" : "LOW";
+    const confClass = topSim >= 0.85 ? "badge-high" : topSim >= 0.70 ? "badge-medium" : "badge-low";
+    badge.textContent = `${confLabel} ${simPct}%`;
+    badge.className   = `badge ${confClass}`;
+
+    document.getElementById("r-meta").textContent = matches[0]?.number_label ?? "";
+
+    const warn = document.getElementById("r-warning");
+    if (topSim < 0.70 && matches.length > 0) {
+      warn.style.display = "block";
+      warn.textContent = topSim < 0.50
+        ? "⚠ Very low similarity — index may still be building, or card not yet catalogued."
+        : "⚠ Low confidence — please verify the match below.";
+    }
+
+    const matchesEl = document.getElementById("r-matches");
+    const noMatch   = document.getElementById("r-no-match");
+    const addBtn    = document.getElementById("btn-add");
+    const label     = document.getElementById("r-section-label");
+
+    if (matches.length > 0) {
+      label.textContent = d.needs_confirmation ? "Select the correct version" : "Best match";
+      noMatch.style.display = "none";
+
+      matches.forEach((m, i) => {
+        const row = document.createElement("div");
+        row.className = "match-row" + (i === 0 ? " selected" : "");
+        row.dataset.id = m.catalog_id || m.id;
+        const sim = Math.round((m.similarity ?? 0) * 100);
+        row.innerHTML = `
+          <img class="match-thumb" src="${m.image_url || m.catalog_image_url}" alt="${m.name || m.catalog_name}" />
+          <div class="match-info">
+            <div class="match-name">${m.name || m.catalog_name}</div>
+            <div class="match-set">${m.set_id || m.catalog_set || ""}</div>
+            <div class="match-num">${m.number_label || m.catalog_number || ""}&ensp;·&ensp;${sim}% match</div>
+          </div>
+          <div class="match-actions">
+            ${i === 0 ? '<div class="check-circle">✓</div>' : '<span class="chevron">›</span>'}
+          </div>
+        `;
+        row.addEventListener("click", () => selectMatch(m, row));
+        matchesEl.appendChild(row);
+        if (i === 0) selectedMatch = m;
+      });
+
+      addBtn.disabled = false;
+    } else {
+      label.textContent = "";
+      noMatch.style.display = "block";
+      noMatch.innerHTML = "No catalog match found.<br>Try a clearer photo or search manually.";
+      addBtn.disabled = true;
+    }
+
+    show("result");
+  }
+
+  function selectMatch(m, rowEl) {
+    selectedMatch = m;
+    document.querySelectorAll(".match-row").forEach(r => {
+      const isSelected = r.dataset.id === m.catalog_id;
+      r.classList.toggle("selected", isSelected);
+      const actions = r.querySelector(".match-actions");
+      actions.innerHTML = isSelected
+        ? '<div class="check-circle">✓</div>'
+        : '<span class="chevron">›</span>';
+    });
+  }
+
+  // ── Add to portfolio ───────────────────────────────────────────────────
+  document.getElementById("btn-add").addEventListener("click", () => {
+    if (!selectedMatch) return;
+    // TODO: wire up to Supabase addCardToPortfolio
+    showToast(`✓ Added "${selectedMatch.catalog_name}" to portfolio`);
+    setTimeout(() => {
+      reset();
+      show("upload-zone");
+    }, 1800);
+  });
+
+  // ── Helpers ────────────────────────────────────────────────────────────
+  function reset() {
+    selectedMatch = null;
+    hide("result"); hide("loader"); hide("error-box");
+    document.getElementById("preview-wrap").style.display = "none";
+    document.getElementById("r-matches").innerHTML = "";
+    document.getElementById("r-warning").style.display = "none";
+    document.getElementById("r-no-match").style.display = "none";
+    document.getElementById("btn-add").disabled = true;
+  }
+
+  function showError(msg) {
+    document.getElementById("error-msg").textContent = msg;
+    show("error-box");
+  }
+
+  function show(id) { document.getElementById(id).style.display = "block"; }
+  function hide(id) { document.getElementById(id).style.display = "none"; }
+
+  function showToast(msg) {
+    const t = document.getElementById("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 2500);
+  }
+</script>
+</body>
+</html>

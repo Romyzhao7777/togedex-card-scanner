@@ -1,0 +1,12 @@
+.env
+venv/
+venv311/
+__pycache__/
+*.pyc
+yolov8n.pt
+*.log
+.DS_Store
+*.jpg
+*.jpeg
+*.png
+scan_result*.json
