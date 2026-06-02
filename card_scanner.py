@@ -206,9 +206,171 @@ def _search(vec: np.ndarray, top_k: int = 5) -> list[dict]:
     ]
 
 
+# ── OCR re-ranking ────────────────────────────────────────────────────────────
+
+_ocr_reader = None
+_NOISE_WORDS = {"basic","stage","trainer","supporter","item","stadium",
+                "pokemon","energy","hp","evolves","from"}
+
+def _ocr_name(crop: Image.Image) -> str:
+    """Extract card name from crop using EasyOCR. Returns '' on failure."""
+    global _ocr_reader
+    try:
+        import easyocr, re
+        if _ocr_reader is None:
+            _ocr_reader = easyocr.Reader(["en", "ja"], verbose=False)
+
+        bgr   = cv2.cvtColor(np.array(crop), cv2.COLOR_RGB2BGR)
+        h, w  = bgr.shape[:2]
+        scale = max(2, 900 // w)
+        big   = cv2.resize(bgr, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
+        bh, bw = big.shape[:2]
+        region = big[0:int(bh * 0.22), 0:bw]
+
+        # Multi-variant preprocessing
+        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
+        enhanced = clahe.apply(gray)
+        _, otsu = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        all_results = []
+        for variant in [region, enhanced, otsu, cv2.bitwise_not(otsu)]:
+            all_results.extend(_ocr_reader.readtext(variant, detail=1))
+
+        # Deduplicate spatially
+        seen: dict = {}
+        for r in all_results:
+            key = r[1].strip().lower()
+            if key not in seen or r[2] > seen[key][2]:
+                seen[key] = r
+        candidates = sorted(seen.values(), key=lambda r: abs(r[0][2][1]-r[0][0][1]), reverse=True)
+
+        # Pick largest-font token that isn't a noise word
+        for r in candidates:
+            tok = r[1].strip()
+            alpha = re.sub(r"[^a-zA-Z]", "", tok)
+            if len(alpha) < 2:
+                continue
+            words = tok.lower().split()
+            if all(w in _NOISE_WORDS for w in words):
+                continue
+            # Normalise "Mega" → "M" (common OCR mistake)
+            tok = re.sub(r'\bMega\b', 'M', tok, flags=re.IGNORECASE)
+            return tok.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _search_by_name(name: str, top_k: int = 15) -> list[dict]:
+    """Search catalog by card name using full-text search RPC."""
+    try:
+        resp = requests.post(
+            f"{SUPABASE_URL}/rest/v1/rpc/search_catalog_cards",
+            headers=_headers(),
+            json={"p_query": name, "p_locale": "en", "p_limit": top_k,
+                  "p_offset": 0, "p_sort": "relevance", "p_product_kind": "card"},
+            timeout=8,
+        )
+        if not resp.ok:
+            return []
+        rows = resp.json()
+        if not rows:
+            return []
+
+        # Fetch variants
+        ids = [r["id"] for r in rows]
+        v_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_cards",
+            headers=_headers(),
+            params={"select": "id,variants", "id": f"in.({','.join(ids)})"},
+            timeout=8,
+        )
+        variants_map = {}
+        if v_resp.ok:
+            for row in v_resp.json():
+                variants_map[row["id"]] = row.get("variants") or ["normal"]
+
+        return [
+            {
+                "catalog_id":   r.get("id", ""),
+                "name":         r.get("name", ""),
+                "set_id":       r.get("set_id", r.get("set_name", "")),
+                "number_label": r.get("number_label", ""),
+                "image_url":    r.get("image_url", ""),
+                "similarity":   0.0,  # will be filled by fusion
+                "variants":     variants_map.get(r.get("id", ""), ["normal"]),
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def _name_score(card_name: str, ocr_name: str) -> float:
+    """Score how well a card name matches the OCR result."""
+    if not ocr_name:
+        return 0.0
+    a, b = card_name.lower(), ocr_name.lower()
+    if a == b:           return 1.0
+    if a in b or b in a: return 0.7
+    return 0.0
+
+
+def _fuse(visual: list[dict], ocr: list[dict], ocr_name: str,
+          w_visual: float = 0.6, w_name: float = 0.4) -> list[dict]:
+    """
+    Merge visual and OCR candidate sets.
+
+    Each candidate's final score = visual_sim × w_visual + name_score × w_name
+
+    name_score is computed from OCR result against the card's actual name,
+    so it applies to ALL candidates (not just those found by the OCR path).
+    This means a visually matched card whose name also matches OCR gets
+    the full boost even if it wasn't in the OCR search results.
+    """
+    candidates: dict[str, dict] = {}
+
+    # Collect all candidates from both paths
+    for m in visual:
+        candidates[m["catalog_id"]] = {**m, "_visual_sim": m["similarity"]}
+
+    for m in ocr:
+        cid = m["catalog_id"]
+        if cid not in candidates:
+            candidates[cid] = {**m, "_visual_sim": 0.0}
+
+    # Score every candidate by name match (independent of which path found it)
+    for c in candidates.values():
+        vis   = c.pop("_visual_sim", 0.0)
+        nscore = _name_score(c["name"], ocr_name)
+        c["similarity"]    = round(vis * w_visual + nscore * w_name, 4)
+        c["ocr_confirmed"] = nscore >= 0.7
+
+    result = sorted(candidates.values(), key=lambda c: c["similarity"], reverse=True)
+    return result[:5]
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def scan_card(image_bytes: bytes, top_k: int = 5) -> dict:
+def _extract_name_from_mlkit(ocr_text: str) -> str:
+    """
+    Clean raw ML Kit text output and extract the most likely card name.
+    ML Kit returns all text on the card; we want just the name (top, largest font).
+    """
+    import re
+    noise = {"basic", "stage", "trainer", "supporter", "item", "stadium",
+             "hp", "pokemon", "energy", "evolves", "from"}
+    for token in ocr_text.split():
+        alpha = re.sub(r"[^a-zA-Z]", "", token)
+        if len(alpha) >= 2 and token.lower() not in noise:
+            # Fix common OCR mistake: "Mega Xxx" → "M Xxx"
+            return re.sub(r'\bMega\b', 'M', token, flags=re.IGNORECASE).strip()
+    return ""
+
+
+def scan_card(image_bytes: bytes, top_k: int = 5,
+              ocr_text: str = "", ocr_name_override: str = "") -> dict:
     """
     Identify a Pokemon card from a photo.
 
@@ -233,10 +395,21 @@ def scan_card(image_bytes: bytes, top_k: int = 5) -> dict:
         pil = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         bgr = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
 
-    # Pipeline
-    crop    = _detect_card(bgr)
-    vec     = _embed(crop)
-    matches = _search(vec, top_k)
+    # Pipeline — visual matching + optional ML Kit OCR fusion
+    crop           = _detect_card(bgr)
+    vec            = _embed(crop)
+    visual_matches = _search(vec, top_k=20)
+
+    # Resolve card name from ML Kit text (prefer explicit override)
+    if ocr_name_override.strip():
+        ocr_name = ocr_name_override.strip()
+    elif ocr_text.strip():
+        ocr_name = _extract_name_from_mlkit(ocr_text)
+    else:
+        ocr_name = ""
+
+    ocr_matches = _search_by_name(ocr_name) if ocr_name else []
+    matches     = _fuse(visual_matches, ocr_matches, ocr_name)
 
     top_sim = matches[0]["similarity"] if matches else 0.0
 
@@ -251,4 +424,5 @@ def scan_card(image_bytes: bytes, top_k: int = 5) -> dict:
         "matches":            matches,
         "needs_confirmation": needs_confirmation,
         "top_similarity":     top_sim,
+        "ocr_name":           ocr_name or None,   # card name extracted from ML Kit text
     }

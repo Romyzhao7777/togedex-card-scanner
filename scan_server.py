@@ -171,35 +171,71 @@ async def scan_table(image: UploadFile = File(...), max_cards: int = 50):
 
 
 @app.post("/scan")
-async def scan(image: UploadFile = File(...)):
+async def scan(image: UploadFile = File(...), ocr_text: str = ""):
+    """
+    Scan a single card.
+    - image:    card photo (multipart)
+    - ocr_text: optional text extracted on-device by ML Kit (more accurate than server OCR)
+    """
     if not image.content_type or not image.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
 
     data = await image.read()
 
     try:
-        # 1. Detect & crop the card
-        crop = _detector.detect_bytes(data)
+        from card_scanner import (
+            _detect_card, _embed, _search, _ocr_name,
+            _search_by_name, _fuse, _load_models
+        )
+        import numpy as np, cv2, io
+        from PIL import Image as PILImage
 
-        # 2. Extract visual embedding
-        vec = _embedder.encode_pil(crop)
+        _load_models()
 
-        # 3. Search catalog by visual similarity
-        matches = _search.find(vec, top_k=5)
+        arr = np.frombuffer(data, np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            pil = PILImage.open(io.BytesIO(data)).convert("RGB")
+            bgr = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+        crop = _detect_card(bgr)
+
+        # Visual path
+        vec            = _embed(crop)
+        visual_matches = _search(vec, top_k=20)
+
+        # Text path — use client ML Kit OCR only (no server-side EasyOCR fallback)
+        # Server OCR is slow and less accurate than on-device ML Kit anyway.
+        # HTML test page gets pure visual matching; Togedex app gets full hybrid.
+        text_name = ""
+        if ocr_text:
+            import re
+            noise = {"basic","stage","trainer","supporter","item","hp","pokemon","energy"}
+            for token in ocr_text.split():
+                alpha = re.sub(r"[^a-zA-Z]", "", token)
+                if len(alpha) >= 2 and token.lower() not in noise:
+                    text_name = re.sub(r'\bMega\b', 'M', token, flags=re.IGNORECASE)
+                    break
+
+        ocr_matches = _search_by_name(text_name) if text_name else []
+        matches     = _fuse(visual_matches, ocr_matches, text_name)
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+    top_sim = matches[0]["similarity"] if matches else 0
     needs_confirmation = (
         not matches
-        or matches[0]["similarity"] < 0.80
+        or top_sim < 0.80
         or len(matches) > 1
+        or len(matches[0].get("variants", [])) > 1
     )
 
     return {
         "matches":            matches,
         "needs_confirmation": needs_confirmation,
-        "top_similarity":     matches[0]["similarity"] if matches else 0,
+        "top_similarity":     top_sim,
+        "ocr_name":           text_name if "text_name" in dir() else None,
     }
 
 

@@ -1,24 +1,40 @@
 # Togedex Card Scanner — PoC
 
 Visual card identification for physical Pokemon TCG cards.
-No OCR, no text reading — matches cards by what they **look like**.
+Matches cards by **what they look like**, not what they say.
+
+Repo: https://github.com/Romyzhao7777/togedex-card-scanner
 
 ---
 
 ## How It Works
 
 ```
-Photo
-  → [YOLO] detect & crop the card
-  → [EfficientNet-B0] extract 1280-dim visual fingerprint
-  → [pgvector] cosine similarity search across 41k cards in Supabase
-  → Return top-5 matches + available variants per card
+Phone photo
+  → [YOLO + OpenCV]      detect & perspective-correct the card
+  → [ML Kit on-device]   read card name text (full resolution, free)
+  → [EfficientNet-B0]    extract 1280-dim visual fingerprint
+  → [pgvector + Supabase] two independent searches:
+        Path A: visual similarity → top-20 candidates
+        Path B: name text → catalog name search
+  → Fuse: score = visual × 0.6 + name_match × 0.4
+  → Return top-5 + variants per card
 ```
 
-Why visual matching instead of OCR:
-- OCR breaks on card name formatting differences ("M Rayquaza" vs "Mega Rayquaza")
-- Works on holographic, foil, and non-English cards
-- Same card looks the same regardless of lighting / slight angle
+Why visual matching instead of OCR-only:
+- Handles holographic, foil, and non-English cards
+- Robust to lighting, slight angles, card sleeves
+- OCR (ML Kit) adds accuracy when text is readable, degrades gracefully when not
+
+---
+
+## Scan Modes
+
+| Mode | How it works | Best for |
+|---|---|---|
+| **Single card** | YOLO crops one card, full pipeline | Close-up shot of one card |
+| **Binder 2×2** | Fixed grid split, 4 cells | Binder page shot straight-on |
+| **Table** | YOLO detects all visible cards | Cards laid flat on a surface (no overlap) |
 
 ---
 
@@ -26,84 +42,35 @@ Why visual matching instead of OCR:
 
 ```
 bulk-scan-poc/
-  card_scanner.py   ← START HERE: standalone module, drop into existing server
+  card_scanner.py        ← DROP-IN MODULE for existing Python server
+  ScanCardModal.tsx      ← React Native component for Togedex app
   pipeline/
-    detect.py       YOLO + OpenCV — finds and crops the card from a photo
-    embed.py        EfficientNet-B0 — extracts visual fingerprint vector
-    search.py       pgvector RPC — finds closest match + variants in Supabase
-  build_index.py    One-time script — builds the embedding index in Supabase
-  scan_server.py    FastAPI server — wraps the pipeline as a REST API (optional)
-  test_ui.html      Browser-based test UI (no app build needed)
+    detect.py            YOLO + OpenCV card detection
+    embed.py             EfficientNet-B0 visual embedder
+    search.py            pgvector RPC + name search
+  build_index.py         One-time: build embedding index in Supabase
+  scan_server.py         FastAPI server (local dev / testing)
+  test_ui.html           Browser test UI (Single / Binder / Table modes)
 ```
 
 ---
 
-## Quick Integration (Existing Python Server)
+## Current Status
 
-If you already have a Python server (e.g. Fly.io), just use `card_scanner.py`:
-
-```python
-from card_scanner import scan_card
-
-# image_bytes = raw bytes from multipart upload
-result = scan_card(image_bytes)
-```
-
-**Response:**
-```json
-{
-  "matches": [
-    {
-      "catalog_id":   "xy6-61",
-      "name":         "M Rayquaza-EX",
-      "set_id":       "xy6",
-      "number_label": "61/108",
-      "image_url":    "https://images.scrydex.com/...",
-      "similarity":   0.934,
-      "variants":     ["normal", "holofoil", "reverseHolofoil"]
-    }
-  ],
-  "needs_confirmation": false,
-  "top_similarity": 0.934
-}
-```
-
-### Variant handling
-
-Cards with multiple variants (e.g. `["normal", "reverseHolofoil", "firstEdition"]`)
-cannot be reliably distinguished visually — the artwork is identical.
-`needs_confirmation` will be `true` whenever a card has more than one variant,
-so the app can show a picker and let the user select the exact variant themselves.
+- Embedding index: **41,249 / 41,249 cards indexed** ✅
+- Single card scan: working, tested on English + Japanese cards ✅
+- Binder 2×2 scan: working ✅
+- Table scan: working (cards must not overlap) ✅
+- Variant picker: implemented ✅
+- ML Kit client OCR: implemented in ScanCardModal.tsx ✅
 
 ---
 
-## Setup
+## Integration Guide for Togedex
 
-### 1. Requirements
+### Step 1 — Run SQL migration in Supabase
 
-Add to your `requirements.txt`:
-
-```
-torch
-torchvision
-ultralytics
-opencv-python-headless
-Pillow
-requests
-python-dotenv
-```
-
-### 2. Environment variables
-
-```
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=sb_publishable_...
-SUPABASE_SERVICE_KEY=eyJ...   # needed only for build_index.py
-```
-
-### 3. Database migration
-
-Run once in Supabase Dashboard → SQL Editor:
+In **Supabase Dashboard → SQL Editor**, run once on the production project:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -138,61 +105,97 @@ AS $$
 $$;
 ```
 
-### 4. Build the embedding index (one-time)
-
-Downloads each card image from Scrydex CDN, extracts visual fingerprint,
-writes it to `catalog_cards.embedding`. Image downloads are free
-(Scrydex docs: "consuming images does not cost any credits").
-
-```bash
-# Full index (~41k cards, ~3-4 hours on Apple Silicon)
-python build_index.py
-
-# Smoke test with first 200 cards
-python build_index.py --limit 200
-
-# Prevent Mac from sleeping during the run
-caffeinate -i python build_index.py
-```
-
-Resumable — re-running skips cards that already have embeddings.
-For new sets, just re-run to fill the gaps.
+> **Note:** The embedding index (41k cards) has already been built against the production Supabase.
+> You only need to run this SQL if it hasn't been applied yet — check if the `embedding` column
+> exists in `catalog_cards`.
 
 ---
 
-## Integrating into Togedex (React Native)
+### Step 2 — Add card_scanner.py to the existing Python server
 
-### Files to copy into the Togedex repo
+Copy `card_scanner.py` + `pipeline/` folder into `scripts/python/`.
 
-| File | Destination |
-|---|---|
-| `ScanCardModal.tsx` | `src/components/card/ScanCardModal.tsx` |
+Then add one endpoint to `app.py` — that's it:
 
-`ScanCardModal.tsx` handles:
-- Camera / gallery via `expo-image-picker`
-- Calls the scanner endpoint with the photo
-- Shows top matches with a version picker
-- Shows a **variant picker** when the matched card has multiple variants
-- Calls `addCardToPortfolio` with the selected catalog ID + variant
+```python
+from card_scanner import scan_card
 
-### Add scan button to Search tab
+@app.post("/scan")
+async def scan(image: UploadFile = File(...), ocr_text: str = ""):
+    """
+    image:    card photo (multipart/form-data)
+    ocr_text: raw text from ML Kit on the phone (optional but improves accuracy)
+    """
+    data = await image.read()
+    return scan_card(data, ocr_text=ocr_text)
+```
 
-In `app/(tabs)/search.tsx`:
+`card_scanner.py` handles everything internally:
+- Card detection (YOLO + OpenCV)
+- Visual embedding (EfficientNet)
+- OCR text parsing (cleans ML Kit output, extracts card name)
+- Fusion search (visual × 0.6 + name match × 0.4)
+- Variant fetching
+
+Add to `requirements.txt`:
+```
+torch
+torchvision
+ultralytics
+opencv-python-headless
+Pillow
+```
+
+Environment variables (already in your server's secrets):
+```
+SUPABASE_URL=...
+SUPABASE_ANON_KEY=...
+```
+
+---
+
+### Step 3 — Add ML Kit to the React Native app
+
+```bash
+npm install @react-native-ml-kit/text-recognition
+```
+
+Then **rebuild the dev client** (required because ML Kit is a native module).
+
+---
+
+### Step 4 — Add ScanCardModal to the app
+
+Copy `ScanCardModal.tsx` → `src/components/card/ScanCardModal.tsx`
+
+Update `SCANNER_API` at the top of the file to point to the production server:
+
+```ts
+// Replace with your Fly.io server URL
+const SCANNER_API = "https://togedex-python.fly.dev";
+```
+
+---
+
+### Step 5 — Add scan button to Search tab
+
+In `app/(tabs)/search.tsx`, add these three changes:
 
 ```tsx
+// 1. Import
 import { ScanCardModal } from "@/src/components/card/ScanCardModal";
 
-// Inside the component:
+// 2. State (inside the component)
 const [scanModalOpen, setScanModalOpen] = useState(false);
 
-// In CatalogCardSearchToolbar, add searchRowTrailing:
+// 3. Pass camera icon to CatalogCardSearchToolbar
 searchRowTrailing={
-  <Pressable onPress={() => setScanModalOpen(true)}>
-    <Ionicons name="scan-outline" size={22} color={theme.primary} />
+  <Pressable onPress={() => setScanModalOpen(true)} hitSlop={8}>
+    <Ionicons name="scan-outline" size={22} color={COLORS.primary} />
   </Pressable>
 }
 
-// At the bottom of the return:
+// 4. Render modal (at the bottom of the return)
 <ScanCardModal
   visible={scanModalOpen}
   onClose={() => setScanModalOpen(false)}
@@ -200,43 +203,70 @@ searchRowTrailing={
 />
 ```
 
-### Scanner endpoint URL
+---
 
-Update `SCANNER_API` in `ScanCardModal.tsx`:
+## API Reference
 
-```ts
-// Local dev (simulator)
-const SCANNER_API = "http://localhost:8000";
+### `POST /scan`
+Identify a single card.
 
-// Local dev (physical device)
-const SCANNER_API = "http://<your-mac-ip>:8000";
+**Request:** `multipart/form-data`
+- `image` — card photo
+- `ocr_text` *(optional)* — raw text from ML Kit on device
 
-// Production (existing Fly.io server)
-const SCANNER_API = "https://togedex-python.fly.dev";
+**Response:**
+```json
+{
+  "matches": [
+    {
+      "catalog_id":   "xy6-61",
+      "name":         "M Rayquaza-EX",
+      "set_id":       "xy6",
+      "number_label": "61/108",
+      "image_url":    "https://images.scrydex.com/...",
+      "similarity":   0.91,
+      "ocr_confirmed": true,
+      "variants":     ["normal", "holofoil"]
+    }
+  ],
+  "needs_confirmation": false,
+  "top_similarity": 0.91,
+  "ocr_name": "M Rayquaza"
+}
 ```
+
+### `POST /scan/bulk?cols=2&rows=2`
+Scan a binder page (fixed grid).
+
+### `POST /scan/table`
+Detect and scan all cards visible in a photo (no overlap).
+
+### `GET /health` — liveness check
+### `GET /status` — how many cards are indexed
 
 ---
 
 ## `needs_confirmation` Logic
 
-| Condition | `needs_confirmation` |
+| Condition | Value |
 |---|---|
-| Similarity ≥ 0.85, single variant | `false` — auto-add |
-| Similarity ≥ 0.85, multiple variants | `true` — show variant picker |
-| Similarity 0.70–0.85 | `true` — show version + variant picker |
-| Similarity < 0.70 | `true` — ask user to retry or search manually |
+| similarity ≥ 0.85, single variant, OCR confirmed | `false` — auto-add |
+| similarity ≥ 0.85, multiple variants | `true` — show variant picker |
+| similarity 0.70–0.85 | `true` — show version + variant picker |
+| similarity < 0.70 | `true` — ask user to retry or search manually |
 
 ---
 
-## Cost Summary
+## Cost
 
 | Component | Cost |
 |---|---|
-| EfficientNet-B0 + YOLOv8n models | Free, open source |
+| EfficientNet-B0 + YOLOv8n | Free, open source |
+| ML Kit text recognition | Free, on-device |
 | pgvector extension | Free, open source |
 | Supabase storage (+~500MB embeddings) | Within existing Pro plan |
-| Supabase vector search queries | Standard DB queries, no extra billing |
-| Scrydex image CDN downloads | Free — "consuming images does not cost any credits" |
+| Supabase vector search | Standard DB queries, no extra billing |
+| Scrydex image CDN (for building index) | Free — "consuming images does not cost any credits" |
 
 No extra fees beyond existing infrastructure.
 
@@ -244,6 +274,7 @@ No extra fees beyond existing infrastructure.
 
 ## Notes
 
-- **New sets:** Re-run `build_index.py` after catalog sync — incremental, only processes new cards.
-- **Variants:** Visual matching cannot distinguish between variants of the same card (e.g. holofoil vs reverse holofoil). Always show the variant picker when `variants.length > 1`.
-- **Holographic cards:** EfficientNet looks at overall artwork composition, not exact pixel colours — robust to foil glare.
+- **New sets:** After syncing new cards to the catalog, re-run `build_index.py` — it only processes cards without embeddings (incremental).
+- **Variants:** Visual matching cannot distinguish between variants (e.g. holofoil vs reverse holofoil). `needs_confirmation` is always `true` when `variants.length > 1`.
+- **Holographic SAR cards:** OCR fails on full-art holographic backgrounds. Visual matching still works with lower confidence (~0.60–0.70). Show confirmation UI.
+- **Table scan:** Cards must not overlap or touch — contour detection cannot separate connected cards.
