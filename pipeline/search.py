@@ -55,14 +55,32 @@ class CardSearch:
         resp.raise_for_status()
         rows = resp.json()
 
+        if not rows:
+            return []
+
+        # Fetch variants for top matches in one request
+        ids = [r.get("id", "") for r in rows]
+        ids_filter = ",".join(f'"{i}"' for i in ids)
+        v_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_cards",
+            headers=self._headers,
+            params={"select": "id,variants", "id": f"in.({','.join(ids)})"},
+            timeout=8,
+        )
+        variants_map = {}
+        if v_resp.ok:
+            for row in v_resp.json():
+                variants_map[row["id"]] = row.get("variants") or ["normal"]
+
         return [
             {
-                "catalog_id":    r.get("id", ""),
-                "name":          r.get("name", ""),
-                "set_id":        r.get("set_id", ""),
-                "number_label":  r.get("number_label", ""),
-                "image_url":     r.get("image_url", ""),
-                "similarity":    round(float(r.get("similarity", 0)), 4),
+                "catalog_id":   r.get("id", ""),
+                "name":         r.get("name", ""),
+                "set_id":       r.get("set_id", ""),
+                "number_label": r.get("number_label", ""),
+                "image_url":    r.get("image_url", ""),
+                "similarity":   round(float(r.get("similarity", 0)), 4),
+                "variants":     variants_map.get(r.get("id", ""), ["normal"]),
             }
             for r in rows
         ]

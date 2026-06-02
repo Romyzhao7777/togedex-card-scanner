@@ -548,32 +548,72 @@
     show("result");
   }
 
+  let selectedVariant = "normal";
+
   function selectMatch(m, rowEl) {
     selectedMatch = m;
+    selectedVariant = "normal";
     document.querySelectorAll(".match-row").forEach(r => {
-      const isSelected = r.dataset.id === m.catalog_id;
+      const isSelected = r.dataset.id === (m.catalog_id || m.id);
       r.classList.toggle("selected", isSelected);
       const actions = r.querySelector(".match-actions");
       actions.innerHTML = isSelected
         ? '<div class="check-circle">✓</div>'
         : '<span class="chevron">›</span>';
     });
+    renderVariantPicker(m.variants || ["normal"]);
+  }
+
+  function renderVariantPicker(variants) {
+    let picker = document.getElementById("variant-picker");
+    if (!picker) {
+      picker = document.createElement("div");
+      picker.id = "variant-picker";
+      picker.style.cssText = "margin-top:12px;";
+      document.getElementById("btn-add").before(picker);
+    }
+    if (!variants || variants.length <= 1) {
+      picker.innerHTML = "";
+      return;
+    }
+    picker.innerHTML = `
+      <p style="font-size:11px;font-weight:600;color:var(--subtext);text-transform:uppercase;letter-spacing:.6px;margin-bottom:8px;">Select variant</p>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;">
+        ${variants.map(v => `
+          <button onclick="selectVariant('${v}', this)"
+            style="padding:7px 14px;border-radius:999px;font-size:13px;font-weight:500;cursor:pointer;
+                   border:1.5px solid ${v === selectedVariant ? 'var(--red)' : 'var(--border)'};
+                   background:${v === selectedVariant ? '#FFF5F5' : 'var(--bg)'};
+                   color:${v === selectedVariant ? 'var(--red)' : 'var(--text)'}">
+            ${v}
+          </button>`).join("")}
+      </div>`;
+  }
+
+  function selectVariant(v, btn) {
+    selectedVariant = v;
+    document.querySelectorAll("#variant-picker button").forEach(b => {
+      const active = b.textContent.trim() === v;
+      b.style.borderColor = active ? "var(--red)" : "var(--border)";
+      b.style.background  = active ? "#FFF5F5"    : "var(--bg)";
+      b.style.color       = active ? "var(--red)"  : "var(--text)";
+    });
   }
 
   // ── Add to portfolio ───────────────────────────────────────────────────
   document.getElementById("btn-add").addEventListener("click", () => {
     if (!selectedMatch) return;
-    // TODO: wire up to Supabase addCardToPortfolio
-    showToast(`✓ Added "${selectedMatch.catalog_name}" to portfolio`);
-    setTimeout(() => {
-      reset();
-      show("upload-zone");
-    }, 1800);
+    const name = selectedMatch.name || selectedMatch.catalog_name;
+    showToast(`✓ Added "${name}" (${selectedVariant}) to portfolio`);
+    setTimeout(() => { reset(); show("upload-zone"); }, 1800);
   });
 
   // ── Helpers ────────────────────────────────────────────────────────────
   function reset() {
     selectedMatch = null;
+    selectedVariant = "normal";
+    const vp = document.getElementById("variant-picker");
+    if (vp) vp.innerHTML = "";
     hide("result"); hide("loader"); hide("error-box");
     document.getElementById("preview-wrap").style.display = "none";
     document.getElementById("r-matches").innerHTML = "";
