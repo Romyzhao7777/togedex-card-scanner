@@ -351,11 +351,27 @@
 <div class="body">
 
   <!-- Upload zone -->
+  <!-- Mode toggle -->
+  <div style="display:flex;gap:6px;margin-bottom:16px;">
+    <button id="btn-mode-single" onclick="setMode('single')"
+      style="flex:1;padding:9px 4px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:1.5px solid var(--red);background:var(--red);color:#fff;">
+      Single
+    </button>
+    <button id="btn-mode-bulk" onclick="setMode('bulk')"
+      style="flex:1;padding:9px 4px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:1.5px solid var(--border);background:var(--bg);color:var(--text);">
+      Binder 2×2
+    </button>
+    <button id="btn-mode-table" onclick="setMode('table')"
+      style="flex:1;padding:9px 4px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:1.5px solid var(--border);background:var(--bg);color:var(--text);">
+      Table
+    </button>
+  </div>
+
   <label id="upload-zone">
     <input type="file" accept="image/*" id="gallery-input" />
     <div class="upload-icon">📷</div>
-    <div class="upload-title">Take or choose a photo</div>
-    <div class="upload-sub">Point your camera at a single Pokemon card</div>
+    <div class="upload-title" id="upload-title">Take or choose a photo</div>
+    <div class="upload-sub" id="upload-sub">Point your camera at a single Pokemon card</div>
   </label>
 
   <!-- Preview -->
@@ -378,6 +394,9 @@
     <strong>⚠ Scan failed</strong>
     <p id="error-msg"></p>
   </div>
+
+  <!-- Bulk result -->
+  <div id="bulk-result" style="display:none;margin-top:16px;"></div>
 
   <!-- Result -->
   <div id="result">
@@ -438,9 +457,27 @@
 <div id="toast"></div>
 
 <script>
-  const API = "http://10.0.0.107:8000";
+  const API = "http://172.20.10.2:8000";
 
   let selectedMatch = null;
+  let currentMode = "single";
+
+  // ── Mode toggle ────────────────────────────────────────────────────────
+  function setMode(mode) {
+    currentMode = mode;
+    ["single","bulk","table"].forEach(m => {
+      const btn = document.getElementById("btn-mode-" + m);
+      const active = m === mode;
+      btn.style.cssText = `flex:1;padding:9px 4px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:1.5px solid ${active ? "var(--red)" : "var(--border)"};background:${active ? "var(--red)" : "var(--bg)"};color:${active ? "#fff" : "var(--text)"}`;
+    });
+    const titles = {
+      single: ["Take or choose a photo",       "Point your camera at a single card"],
+      bulk:   ["Take or choose a binder photo", "2×2 layout — 4 cards per page"],
+      table:  ["Place cards on a flat surface", "YOLO detects cards anywhere in the frame"],
+    };
+    document.getElementById("upload-title").textContent = titles[mode][0];
+    document.getElementById("upload-sub").textContent   = titles[mode][1];
+  }
 
   // ── File inputs ────────────────────────────────────────────────────────
   document.getElementById("file-input").addEventListener("change",   e => handleFile(e.target.files[0]));
@@ -467,19 +504,77 @@
       const form = new FormData();
       form.append("image", file, "card.jpg");
 
-      const resp = await fetch(`${API}/scan`, { method: "POST", body: form });
-      if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
-      const data = await resp.json();
-      renderResult(data);
+      if (currentMode === "bulk") {
+        const resp = await fetch(`${API}/scan/bulk?cols=2&rows=2`, { method: "POST", body: form });
+        if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
+        const data = await resp.json();
+        renderBulkResult(data);
+      } else if (currentMode === "table") {
+        const resp = await fetch(`${API}/scan/table`, { method: "POST", body: form });
+        if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
+        const data = await resp.json();
+        if (data.cards_found === 0) { showError("No cards detected. Make sure cards are flat and well-lit."); }
+        else { renderBulkResult(data); }
+      } else {
+        const resp = await fetch(`${API}/scan`, { method: "POST", body: form });
+        if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
+        const data = await resp.json();
+        renderResult(data);
+      }
     } catch (e) {
       showError(
         e.message?.includes("fetch") || e.message?.includes("Failed") || e.message?.includes("NetworkError")
-          ? "Cannot reach scanner API.\n\nMake sure the server is running:\n  cd ~/Desktop/bulk-scan-poc\n  source venv311/bin/activate\n  python scan_server.py"
+          ? "Cannot reach scanner API.\n\nMake sure the server is running:\n  python scan_server.py"
           : e.message
       );
     } finally {
       hide("loader");
     }
+  }
+
+  // ── Bulk result ────────────────────────────────────────────────────────
+  function renderBulkResult(data) {
+    const el = document.getElementById("bulk-result");
+    const cards = data.cards || [];
+    const cols = parseInt((data.grid || "3x3").split("x")[0]);
+
+    el.innerHTML = `
+      <p style="font-size:13px;font-weight:600;color:var(--subtext);margin-bottom:12px;">
+        ${cards.length} cards identified — tap a card to view details
+      </p>
+      <div style="display:grid;grid-template-columns:repeat(${cols},1fr);gap:8px;">
+        ${cards.map(card => {
+          const top = card.matches?.[0];
+          const sim = Math.round((card.similarity || 0) * 100);
+          const color = sim >= 80 ? "#22C55E" : sim >= 65 ? "#F59E0B" : "#EF4444";
+          return `
+            <div onclick="showCardDetail(${card.slot})" style="cursor:pointer;border-radius:12px;overflow:hidden;border:1.5px solid var(--border);background:var(--bg);">
+              <div style="position:relative;">
+                <img src="${top?.image_url || ''}" style="width:100%;aspect-ratio:5/7;object-fit:cover;background:var(--surface);" />
+                <span style="position:absolute;bottom:4px;right:4px;background:${color};color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;">${sim}%</span>
+              </div>
+              <div style="padding:6px 8px;">
+                <div style="font-size:11px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${card.name || "—"}</div>
+                ${card.needs_confirmation ? '<div style="font-size:10px;color:var(--subtext);">⚠ confirm</div>' : '<div style="font-size:10px;color:#22C55E;">✓ matched</div>'}
+              </div>
+            </div>`;
+        }).join("")}
+      </div>`;
+
+    // Store cards data for detail view
+    el._cards = cards;
+    show("bulk-result");
+  }
+
+  function showCardDetail(slot) {
+    const el    = document.getElementById("bulk-result");
+    const cards = el._cards || [];
+    const card  = cards.find(c => c.slot === slot);
+    if (!card) return;
+    reset();
+    hide("upload-zone");
+    renderResult({ matches: card.matches, needs_confirmation: card.needs_confirmation, top_similarity: card.similarity });
+    document.getElementById("preview-wrap").style.display = "none";
   }
 
   // ── Render result ──────────────────────────────────────────────────────
@@ -614,7 +709,7 @@
     selectedVariant = "normal";
     const vp = document.getElementById("variant-picker");
     if (vp) vp.innerHTML = "";
-    hide("result"); hide("loader"); hide("error-box");
+    hide("result"); hide("loader"); hide("error-box"); hide("bulk-result");
     document.getElementById("preview-wrap").style.display = "none";
     document.getElementById("r-matches").innerHTML = "";
     document.getElementById("r-warning").style.display = "none";

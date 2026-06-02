@@ -12,7 +12,7 @@ Photo
   → [YOLO] detect & crop the card
   → [EfficientNet-B0] extract 1280-dim visual fingerprint
   → [pgvector] cosine similarity search across 41k cards in Supabase
-  → Return top-5 matches
+  → Return top-5 matches + available variants per card
 ```
 
 Why visual matching instead of OCR:
@@ -26,14 +26,54 @@ Why visual matching instead of OCR:
 
 ```
 bulk-scan-poc/
+  card_scanner.py   ← START HERE: standalone module, drop into existing server
   pipeline/
     detect.py       YOLO + OpenCV — finds and crops the card from a photo
     embed.py        EfficientNet-B0 — extracts visual fingerprint vector
-    search.py       pgvector RPC — finds closest match in Supabase
+    search.py       pgvector RPC — finds closest match + variants in Supabase
   build_index.py    One-time script — builds the embedding index in Supabase
-  scan_server.py    FastAPI server — wraps the pipeline as a REST API
+  scan_server.py    FastAPI server — wraps the pipeline as a REST API (optional)
   test_ui.html      Browser-based test UI (no app build needed)
 ```
+
+---
+
+## Quick Integration (Existing Python Server)
+
+If you already have a Python server (e.g. Fly.io), just use `card_scanner.py`:
+
+```python
+from card_scanner import scan_card
+
+# image_bytes = raw bytes from multipart upload
+result = scan_card(image_bytes)
+```
+
+**Response:**
+```json
+{
+  "matches": [
+    {
+      "catalog_id":   "xy6-61",
+      "name":         "M Rayquaza-EX",
+      "set_id":       "xy6",
+      "number_label": "61/108",
+      "image_url":    "https://images.scrydex.com/...",
+      "similarity":   0.934,
+      "variants":     ["normal", "holofoil", "reverseHolofoil"]
+    }
+  ],
+  "needs_confirmation": false,
+  "top_similarity": 0.934
+}
+```
+
+### Variant handling
+
+Cards with multiple variants (e.g. `["normal", "reverseHolofoil", "firstEdition"]`)
+cannot be reliably distinguished visually — the artwork is identical.
+`needs_confirmation` will be `true` whenever a card has more than one variant,
+so the app can show a picker and let the user select the exact variant themselves.
 
 ---
 
@@ -41,17 +81,19 @@ bulk-scan-poc/
 
 ### 1. Requirements
 
-- Python 3.11+
-- The `venv311` virtualenv (already set up in this repo)
+Add to your `requirements.txt`:
 
-```bash
-cd ~/Desktop/bulk-scan-poc
-source venv311/bin/activate
+```
+torch
+torchvision
+ultralytics
+opencv-python-headless
+Pillow
+requests
+python-dotenv
 ```
 
 ### 2. Environment variables
-
-Create `.env` in the repo root:
 
 ```
 SUPABASE_URL=https://your-project.supabase.co
@@ -61,7 +103,7 @@ SUPABASE_SERVICE_KEY=eyJ...   # needed only for build_index.py
 
 ### 3. Database migration
 
-Run this SQL once in Supabase Dashboard → SQL Editor:
+Run once in Supabase Dashboard → SQL Editor:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -99,129 +141,90 @@ $$;
 ### 4. Build the embedding index (one-time)
 
 Downloads each card image from Scrydex CDN, extracts visual fingerprint,
-writes it to `catalog_cards.embedding`. Scrydex image downloads are free
-(confirmed in their docs: "consuming images does not cost any credits").
+writes it to `catalog_cards.embedding`. Image downloads are free
+(Scrydex docs: "consuming images does not cost any credits").
 
 ```bash
 # Full index (~41k cards, ~3-4 hours on Apple Silicon)
 python build_index.py
 
-# Smoke test first 200 cards
+# Smoke test with first 200 cards
 python build_index.py --limit 200
 
-# Use caffeinate to prevent sleep on Mac
+# Prevent Mac from sleeping during the run
 caffeinate -i python build_index.py
 ```
 
 Resumable — re-running skips cards that already have embeddings.
-
-For new cards added to the catalog, just re-run `build_index.py` —
-it only processes cards without an embedding.
-
-### 5. Start the scanner server
-
-```bash
-python scan_server.py
-```
-
-Server runs on `http://localhost:8000`.
-
----
-
-## API
-
-### `POST /scan`
-
-Upload a card photo, get back top-5 visual matches.
-
-**Request:** `multipart/form-data`, field name `image`
-
-**Response:**
-```json
-{
-  "matches": [
-    {
-      "catalog_id":   "xy6-61",
-      "name":         "M Rayquaza-EX",
-      "set_id":       "xy6",
-      "number_label": "61/108",
-      "image_url":    "https://images.scrydex.com/...",
-      "similarity":   0.934
-    }
-  ],
-  "needs_confirmation": false,
-  "top_similarity": 0.934
-}
-```
-
-`needs_confirmation` is `true` when:
-- Top similarity < 0.80 (low confidence)
-- Multiple versions exist (user should pick)
-
-### `GET /health`
-Liveness check — returns `{"status": "ok"}`
-
-### `GET /status`
-Returns how many cards are indexed — `{"indexed": "41249", "total": "41249"}`
+For new sets, just re-run to fill the gaps.
 
 ---
 
 ## Integrating into Togedex (React Native)
 
-### Files to copy
-
-Copy these two files into the Togedex repo:
+### Files to copy into the Togedex repo
 
 | File | Destination |
 |---|---|
 | `ScanCardModal.tsx` | `src/components/card/ScanCardModal.tsx` |
 
-`ScanCardModal.tsx` is already written and wired to:
-- `expo-image-picker` for camera / gallery
-- `addCardToPortfolio` from `src/services/card/portfolio.ts`
-- `supabase.auth.getUser()` for user ID
+`ScanCardModal.tsx` handles:
+- Camera / gallery via `expo-image-picker`
+- Calls the scanner endpoint with the photo
+- Shows top matches with a version picker
+- Shows a **variant picker** when the matched card has multiple variants
+- Calls `addCardToPortfolio` with the selected catalog ID + variant
 
 ### Add scan button to Search tab
 
-In `app/(tabs)/search.tsx`, three changes were already made (currently on the `scan-poc` branch if committed):
+In `app/(tabs)/search.tsx`:
 
-1. Import `ScanCardModal`
-2. Add `const [scanModalOpen, setScanModalOpen] = useState(false)`
-3. Pass a camera icon to `CatalogCardSearchToolbar` via `searchRowTrailing`
-4. Render `<ScanCardModal>` at the bottom of the screen
+```tsx
+import { ScanCardModal } from "@/src/components/card/ScanCardModal";
 
-See the existing diff in `app/(tabs)/search.tsx` for the exact changes.
+// Inside the component:
+const [scanModalOpen, setScanModalOpen] = useState(false);
 
-### Scanner API URL
+// In CatalogCardSearchToolbar, add searchRowTrailing:
+searchRowTrailing={
+  <Pressable onPress={() => setScanModalOpen(true)}>
+    <Ionicons name="scan-outline" size={22} color={theme.primary} />
+  </Pressable>
+}
 
-In `ScanCardModal.tsx`, update `SCANNER_API` to point to the deployed server:
+// At the bottom of the return:
+<ScanCardModal
+  visible={scanModalOpen}
+  onClose={() => setScanModalOpen(false)}
+  onCardAdded={() => setColListVersion(v => v + 1)}
+/>
+```
+
+### Scanner endpoint URL
+
+Update `SCANNER_API` in `ScanCardModal.tsx`:
 
 ```ts
 // Local dev (simulator)
 const SCANNER_API = "http://localhost:8000";
 
-// Local dev (physical device) — use your Mac's LAN IP
-const SCANNER_API = "http://10.0.0.107:8000";
+// Local dev (physical device)
+const SCANNER_API = "http://<your-mac-ip>:8000";
 
-// Production — deploy scan_server.py to Fly.io (see below)
-const SCANNER_API = "https://togedex-card-scanner.fly.dev";
+// Production (existing Fly.io server)
+const SCANNER_API = "https://togedex-python.fly.dev";
 ```
 
 ---
 
-## Production Deployment
+## `needs_confirmation` Logic
 
-The scanner server needs to be reachable from users' phones.
-The Togedex repo already uses Fly.io for the Python backend — deploy there:
-
-```bash
-cd ~/Desktop/bulk-scan-poc
-fly launch
-fly deploy
-fly secrets set SUPABASE_URL="..." SUPABASE_ANON_KEY="..."
-```
-
-Once deployed, update `SCANNER_API` in `ScanCardModal.tsx` to the Fly URL.
+| Condition | `needs_confirmation` |
+|---|---|
+| Similarity ≥ 0.85, single variant | `false` — auto-add |
+| Similarity ≥ 0.85, multiple variants | `true` — show variant picker |
+| Similarity 0.70–0.85 | `true` — show version + variant picker |
+| Similarity < 0.70 | `true` — ask user to retry or search manually |
 
 ---
 
@@ -229,12 +232,11 @@ Once deployed, update `SCANNER_API` in `ScanCardModal.tsx` to the Fly URL.
 
 | Component | Cost |
 |---|---|
-| EfficientNet-B0 model | Free, open source, runs on server |
-| YOLOv8n model | Free, open source, runs on server |
+| EfficientNet-B0 + YOLOv8n models | Free, open source |
 | pgvector extension | Free, open source |
-| Supabase storage (+~500MB for embeddings) | Fits within existing Pro plan |
+| Supabase storage (+~500MB embeddings) | Within existing Pro plan |
 | Supabase vector search queries | Standard DB queries, no extra billing |
-| Scrydex image CDN downloads | Free — docs state "consuming images does not cost any credits" |
+| Scrydex image CDN downloads | Free — "consuming images does not cost any credits" |
 
 No extra fees beyond existing infrastructure.
 
@@ -242,9 +244,6 @@ No extra fees beyond existing infrastructure.
 
 ## Notes
 
-- **New sets:** When new cards are synced to the catalog, re-run `build_index.py` —
-  it only processes cards without embeddings (incremental, fast).
-- **Accuracy:** Similarity ≥ 0.85 = high confidence auto-match.
-  0.70–0.85 = show version picker. < 0.70 = ask user to retry.
-- **Holographic cards:** Visual matching is robust to foil effects since
-  EfficientNet looks at the overall artwork composition, not pixel-exact colour.
+- **New sets:** Re-run `build_index.py` after catalog sync — incremental, only processes new cards.
+- **Variants:** Visual matching cannot distinguish between variants of the same card (e.g. holofoil vs reverse holofoil). Always show the variant picker when `variants.length > 1`.
+- **Holographic cards:** EfficientNet looks at overall artwork composition, not exact pixel colours — robust to foil glare.
