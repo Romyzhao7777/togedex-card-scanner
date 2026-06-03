@@ -33,8 +33,8 @@ Why visual matching instead of OCR-only:
 | Mode | How it works | Best for |
 |---|---|---|
 | **Single card** | YOLO crops one card, full pipeline | Close-up shot of one card |
-| **Binder 2×2** | Fixed grid split, 4 cells | Binder page shot straight-on |
-| **Table** | YOLO detects all visible cards | Cards laid flat on a surface (no overlap) |
+| **Binder page** | Fixed grid split, any layout (2×2, 3×3, etc.) | Binder page shot straight-on |
+| **Continuous scan** | *(planned — next update)* | Sweeping through many cards one by one |
 
 ---
 
@@ -59,10 +59,10 @@ bulk-scan-poc/
 
 - Embedding index: **41,249 / 41,249 cards indexed** ✅
 - Single card scan: working, tested on English + Japanese cards ✅
-- Binder 2×2 scan: working ✅
-- Table scan: working (cards must not overlap) ✅
+- Binder page scan: working (2×2 and 3×3) ✅
 - Variant picker: implemented ✅
 - ML Kit client OCR: implemented in ScanCardModal.tsx ✅
+- Continuous multi-card scan: planned for next update 🔜
 
 ---
 
@@ -115,19 +115,22 @@ $$;
 
 Copy `card_scanner.py` + `pipeline/` folder into `scripts/python/`.
 
-Then add one endpoint to `app.py` — that's it:
+Two functions available — add whichever endpoints you need to `app.py`:
 
 ```python
-from card_scanner import scan_card
+from card_scanner import scan_card, scan_binder_page
 
+# Single card
 @app.post("/scan")
 async def scan(image: UploadFile = File(...), ocr_text: str = ""):
-    """
-    image:    card photo (multipart/form-data)
-    ocr_text: raw text from ML Kit on the phone (optional but improves accuracy)
-    """
     data = await image.read()
     return scan_card(data, ocr_text=ocr_text)
+
+# Binder page — works for any grid (2×2, 3×3, etc.)
+@app.post("/scan/binder")
+async def scan_binder(image: UploadFile = File(...), cols: int = 3, rows: int = 3):
+    data = await image.read()
+    return scan_binder_page(data, cols=cols, rows=rows)
 ```
 
 `card_scanner.py` handles everything internally:
@@ -235,11 +238,10 @@ Identify a single card.
 }
 ```
 
-### `POST /scan/bulk?cols=2&rows=2`
-Scan a binder page (fixed grid).
+### `POST /scan/binder?cols=3&rows=3`
+Scan a binder page. Pass `cols` and `rows` for any grid size (2×2, 3×3, etc.).
 
-### `POST /scan/table`
-Detect and scan all cards visible in a photo (no overlap).
+Returns `{ "grid": "3x3", "cards": [...] }` where each card has the same fields as `/scan`.
 
 ### `GET /health` — liveness check
 ### `GET /status` — how many cards are indexed
@@ -277,4 +279,5 @@ No extra fees beyond existing infrastructure.
 - **New sets:** After syncing new cards to the catalog, re-run `build_index.py` — it only processes cards without embeddings (incremental).
 - **Variants:** Visual matching cannot distinguish between variants (e.g. holofoil vs reverse holofoil). `needs_confirmation` is always `true` when `variants.length > 1`.
 - **Holographic SAR cards:** OCR fails on full-art holographic backgrounds. Visual matching still works with lower confidence (~0.60–0.70). Show confirmation UI.
-- **Table scan:** Cards must not overlap or touch — contour detection cannot separate connected cards.
+- **Binder scan:** Works for any grid size — pass `cols` and `rows` as needed.
+- **Generic bulk scan (random placement):** Deferred to next update. Planned as continuous single-card scan mode (like Acorn TCG / Delver Lens) — user sweeps through cards in front of the camera, auto-captures each one.

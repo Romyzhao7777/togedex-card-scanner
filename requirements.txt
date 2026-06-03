@@ -1,0 +1,11 @@
+torch
+torchvision
+ultralytics
+opencv-python-headless
+Pillow
+requests
+python-dotenv
+easyocr
+fastapi
+uvicorn[standard]
+python-multipart

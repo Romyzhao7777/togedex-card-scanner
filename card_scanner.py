@@ -426,3 +426,73 @@ def scan_card(image_bytes: bytes, top_k: int = 5,
         "top_similarity":     top_sim,
         "ocr_name":           ocr_name or None,   # card name extracted from ML Kit text
     }
+
+
+def scan_binder_page(image_bytes: bytes, cols: int = 3, rows: int = 3) -> dict:
+    """
+    Scan a binder page by splitting it into a cols×rows grid and identifying each card.
+    Works for any grid size — 2×2, 3×3, etc.
+
+    Args:
+        image_bytes: Raw image bytes of the binder page
+        cols:        Number of columns (default 3)
+        rows:        Number of rows (default 3)
+
+    Returns:
+        {
+            "grid":  "3x3",
+            "cards": [
+                {
+                    "slot":               0,
+                    "row":                0,
+                    "col":                0,
+                    "name":               "Ampharos",
+                    "similarity":         0.91,
+                    "needs_confirmation": True,
+                    "matches":            [...]
+                },
+                ...
+            ]
+        }
+    """
+    _load_models()
+
+    arr = np.frombuffer(image_bytes, np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Could not decode image")
+
+    h, w   = img.shape[:2]
+    cw, ch = w // cols, h // rows
+    pad_x  = int(cw * 0.04)
+    pad_y  = int(ch * 0.04)
+
+    results = []
+    for r in range(rows):
+        for c in range(cols):
+            x1 = c * cw + pad_x
+            y1 = r * ch + pad_y
+            x2 = x1 + cw - 2 * pad_x
+            y2 = y1 + ch - 2 * pad_y
+            crop = img[y1:y2, x1:x2]
+
+            _, buf = cv2.imencode(".jpg", crop)
+            try:
+                vec            = _embed(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)))
+                visual_matches = _search(vec, top_k=20)
+                matches        = _fuse(visual_matches, [], "")
+            except Exception:
+                matches = []
+
+            top = matches[0] if matches else None
+            results.append({
+                "slot":               r * cols + c,
+                "row":                r,
+                "col":                c,
+                "name":               top["name"] if top else None,
+                "similarity":         top["similarity"] if top else 0,
+                "needs_confirmation": not top or top["similarity"] < 0.75 or len((top.get("variants") or [])) > 1,
+                "matches":            matches,
+            })
+
+    return {"grid": f"{cols}x{rows}", "cards": results}
