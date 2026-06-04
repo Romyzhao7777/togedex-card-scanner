@@ -276,7 +276,7 @@ No extra fees beyond existing infrastructure.
 
 ## Notes
 
-- **New sets:** After syncing new cards to the catalog, re-run `build_index.py` — it only processes cards without embeddings (incremental).
+- **New sets:** Embeddings are built automatically — `sync-catalog.mjs` triggers `build_index.py` at the end of each sync. Only new cards (without embeddings) are processed, so it's fast. To skip: set `SKIP_EMBEDDING_INDEX=1`. If running on a server, make sure `SUPABASE_SERVICE_KEY` and Python are available in the environment (`CARD_SCANNER_PYTHON` and `CARD_SCANNER_PATH` env vars let you override the defaults).
 - **Variants:** Visual matching cannot distinguish between variants (e.g. holofoil vs reverse holofoil). `needs_confirmation` is always `true` when `variants.length > 1`.
 - **Holographic SAR cards:** OCR fails on full-art holographic backgrounds. Visual matching still works with lower confidence (~0.60–0.70). Show confirmation UI.
 - **Binder scan:** Works for any grid size — pass `cols` and `rows` as needed.
